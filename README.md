@@ -20,25 +20,25 @@ pip install phnix-nacos-mcp
 ### 基本使用
 
 ```python
-from phnix_nacos_mcp import PhnixNacosMCP
-from nacos_mcp_wrapper.server.nacos_settings import NacosSettings
-from typing import Annotated, Any
+import os
+from phnix_nacos_mcp import NacosConfig, PhnixNacosMCP
+from typing import Annotated
 from pydantic import Field
 from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase
 
-# 配置 Nacos 设置
-nacos_settings = NacosSettings(
-    SERVER_ADDR="localhost:8848",
-    NAMESPACE="public",
-    USERNAME="nacos",
-    PASSWORD="nacos"
+# 只配置 Nacos 连接信息；注册、订阅、注销和客户端关闭由 SDK 自动处理
+nacos_config = NacosConfig(
+    server_addr="localhost:8848",
+    namespace="public",
+    username=os.environ["NACOS_USERNAME"],
+    password=os.environ["NACOS_PASSWORD"],
 )
 
 # 创建 MCP 服务器实例
 mcp = PhnixNacosMCP(
     name="my-mcp-server",
     version="1.0.0",
-    nacos_settings=nacos_settings,
+    nacos_settings=nacos_config,
     instructions="这是一个示例 MCP 服务器"
 )
 
@@ -121,22 +121,22 @@ asyncio.run(mcp.run_streamable_http_async())
 
 ## 配置说明
 
-### NacosSettings 配置项
+### NacosConfig 配置项
 
-| 配置项               | 说明          | 默认值            |
-|-------------------|-------------|----------------|
-| SERVER_ADDR       | Nacos 服务器地址 | localhost:8848 |
-| NAMESPACE         | 命名空间        | public         |
-| USERNAME          | 用户名         | -              |
-| PASSWORD          | 密码          | -              |
-| ACCESS_KEY        | 访问密钥        | -              |
-| SECRET_KEY        | 密钥          | -              |
-| SERVICE_IP        | 服务 IP       | 自动获取           |
-| SERVICE_PORT      | 服务端口        | 8000           |
-| SERVICE_GROUP     | 服务分组        | DEFAULT_GROUP  |
-| SERVICE_EPHEMERAL | 是否临时实例      | True           |
-| SERVICE_REGISTER  | 是否注册服务      | True           |
-| SERVICE_META_DATA | 服务元数据       | {}             |
+| 配置项 | 说明 | 默认值 |
+|---|---|---|
+| server_addr | Nacos 服务器地址 | `127.0.0.1:8848` |
+| namespace | 命名空间 ID | `public` |
+| username / password | Nacos 用户名和密码 | 无 |
+| access_key / secret_key | RAM 访问密钥 | 无 |
+| service_ip | 对外注册 IP | 自动获取 |
+| service_port | 对外注册端口 | 使用 MCP `port` |
+| service_group | 服务分组 | `DEFAULT_GROUP` |
+| service_name | 服务名 | `{name}::{version}` |
+| service_ephemeral | 是否临时实例 | `True` |
+| service_metadata | 实例元数据 | `{}` |
+
+SDK 自动完成 MCP 定义发布、运行实例注册、变更订阅、实例注销和客户端关闭。一般情况下不需要设置服务注册开关，也不需要手动调用 Nacos API。
 
 ## 依赖项
 

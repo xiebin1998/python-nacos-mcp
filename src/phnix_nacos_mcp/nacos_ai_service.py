@@ -64,7 +64,26 @@ class PhnixNacosAIService(NacosAIService):
         if not param.subscribe_callback:
             raise NacosException(INVALID_PARAM, "subscribeCallback is required")
 
-        await self.mcp_server_subscribe_manager.register_subscriber(param.mcp_name, param.version,
-                                                                    param.subscribe_callback)
-        result = await self.grpc_client_proxy.subscribe_mcp_server(param.mcp_name, param.version)
+        await self.mcp_server_subscribe_manager.register_subscriber(
+            param.mcp_name, param.version, param.subscribe_callback
+        )
+        result = await self.grpc_client_proxy.subscribe_mcp_server(
+            param.mcp_name, param.version
+        )
         return result
+
+    async def unsubscribe_mcp_server(self, param: PhnixSubscribeMcpServerParam):
+        if not param.mcp_name:
+            raise NacosException(INVALID_PARAM, "mcpName is required")
+        if not param.subscribe_callback:
+            return
+
+        await self.mcp_server_subscribe_manager.deregister_subscriber(
+            param.mcp_name, param.version, param.subscribe_callback
+        )
+        if not await self.mcp_server_subscribe_manager.is_subscribed(
+            param.mcp_name, param.version
+        ):
+            await self.grpc_client_proxy.unsubscribe_mcp_server(
+                param.mcp_name, param.version
+            )
