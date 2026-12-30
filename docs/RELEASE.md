@@ -1,150 +1,142 @@
-# 版本管理与发版规范（维护者手册）
+# 发版手册（照抄执行，不用背）
 
-本文面向 SDK 维护者，规定 `phnix-nacos-mcp` 的版本号规则、Git/GitHub 标签规范、迭代记录（CHANGELOG）写法以及发布到 PyPI 的标准步骤。
+在 Git Bash 里按顺序执行下面 1～5 步即可。发版全程只有 **3 个核心动作**：递增版本号 → 填 CHANGELOG → 执行 `publish`。
 
-## 1. 四级版本号规范
+也可以直接对 AI 说：「帮我发版，本次内容是：……」，它会按本手册跑完全部步骤。
 
-版本号采用四段纯数字：**`YYYY.F.H.B`**（即 `年份.新功能.紧急修复.Bug修复`），例如 `2026.1.0.0`。
+## 正式步骤
 
-- 符合 Python 打包标准 **PEP 440**（PyPI 合法版本号，数字逐段比较大小）。
-- 自 `2026.1.0.0` 起生效，天然高于历史三段版本 `1.0.0`（`2026 > 1`），老用户执行 `pip install -U phnix-nacos-mcp` 可平滑升级。
+### 1. 递增版本号
 
-| 级别 | 名称 | 含义 | 什么时候递增 | 递增示例 |
-|---|---|---|---|---|
-| 一级 `YYYY` | 年份 | 公历年份 | 跨年时切换到新年份，并从 `{新年}.1.0.0` 开始 | `2026.3.2.5` → `2027.1.0.0` |
-| 二级 `F` | 新功能 | 新特性、新模块、较大功能迭代（含不兼容调整） | `bump new`：二级 `+1`，三级、四级归 `0` | `2026.1.0.0` → `2026.2.0.0` |
-| 三级 `H` | 紧急修复 | 线上紧急问题修复（Hotfix，需尽快发版） | `bump hotfix`：三级 `+1`，四级归 `0` | `2026.2.0.0` → `2026.2.1.0` |
-| 四级 `B` | Bug 修复 | 普通 Bug 修复、小优化、文档调整（不改功能契约） | `bump fix`：四级 `+1` | `2026.2.1.0` → `2026.2.1.1` |
-
-注意：
-
-1. 不要用 `2026.1.0` 这种三段写法，也不要在正式版本号里加 `-alpha`、`-rc` 等后缀（统一用四段正式数字版本）。
-2. **PyPI 上已上传过的版本号永远不可复用、不可覆盖**（即使删掉重传也会被 PyPI 拒绝，只能撤回 yanked）。发错版本时，递增相应级别后重新发版。
-3. **版本号单一配置处**：只需通过 `scripts/release.py bump ...` 修改版本号，它会同时更新 `pyproject.toml` 的 `version` 和 `src/phnix_nacos_mcp/__init__.py` 的 `__version__`，发布前用 `check` 自动核对两者一致。
-
-## 2. Git 与 GitHub 标签（Tag）管理
-
-- **标签命名**：`v` + 完整四级版本号，例如 `v2026.1.0.0`。
-- **标签类型**：使用带注释的附注标签（annotated tag），不要用轻量标签（lightweight tag）：
-
-  ```bash
-  git tag -a v2026.1.0.0 -m "v2026.1.0.0"
-  git push origin v2026.1.0.0
-  ```
-
-- **标签指向**：标签必须指向包含该版本号 `pyproject.toml` 与对应 `CHANGELOG.md` 内容的提交（即先发版提交、推 `master`，再打标签推送）。
-- **已推送标签保护**：远端标签一旦推送并对外发版，**禁止删除或强推覆盖**（不要 `git tag -d` 后重打同名远端标签）。发现问题一律按递增规则发新版本。
-- **GitHub Releases**：每个远端 `v*` 标签对应一个 GitHub Release：
-  - Release 标题：`v2026.1.0.0`（与标签同名）。
-  - Release 内容：取 `CHANGELOG.md` 中该版本段落的正文（脚本可直接导出）。
-  - 是否勾选 Pre-release：按四段正式版本规则均为正式发布，不勾 Pre-release。
-  - PyPI 包链接、GitHub 仓库 Releases 页 (`https://github.com/xiebin1998/python-nacos-mcp/releases`) 与 `CHANGELOG.md` 三者内容保持一致。
-
-## 3. 迭代内容记录（CHANGELOG）
-
-所有版本迭代统一记录在仓库根目录 `CHANGELOG.md`：
-
-- 每个版本一个二级标题：`## [2026.1.0.0] - 2026-12-30`（版本号 + 发布日期，方括号格式供脚本识别）。
-- 版本段落内部按以下三级标题分类组织，没有内容的分类直接删除该空小节：
-  - `### 新功能`（新特性、新参数、新模型）
-  - `### 紧急修复`（线上紧急 Hotfix）
-  - `### Bug 修复`（普通缺陷修复）
-  - `### 优化与文档`（重构、性能、文档与工程改进）
-- 条目写法面向使用者：写清楚「新增/修复了什么、影响哪个功能、用户怎么用或要注意什么」，不要只写内部类名缩写。
-
-## 4. 标准发版步骤
-
-以下命令均在仓库根目录执行。本机使用全局 `python`（已安装 `build`、`twine`、`setuptools`）进行构建和上传。
-
-### 第 1 步：递增版本号并填写 CHANGELOG
-
-按本次改动性质三选一：
+本次只留一行不注释执行（默认发「普通 Bug 修复」）：
 
 ```bash
-# 新功能版本：二级 +1（例如 2026.1.0.0 -> 2026.2.0.0）
-python scripts/release.py bump new
-
-# 紧急修复版本：三级 +1（例如 2026.2.0.0 -> 2026.2.1.0）
-python scripts/release.py bump hotfix
-
-# 普通 Bug 修复版本：四级 +1（例如 2026.2.1.0 -> 2026.2.1.1）
 python scripts/release.py bump fix
+# python scripts/release.py bump hotfix
+# python scripts/release.py bump new
 ```
 
-执行后打开 `CHANGELOG.md`，把新版本段落中的占位提示替换为真实的迭代条目。
+期望输出（示例，版本号以你实际递增为准）：
 
-### 第 2 步：发布前检查与测试
+```text
+版本已更新: 2026.1.0.0 -> 2026.1.0.1（Git 标签将为 v2026.1.0.1）
+下一步：打开 CHANGELOG.md 填写 [2026.1.0.1] 的迭代内容，然后执行 python scripts/release.py publish
+```
+
+### 2. 填写本次迭代内容
 
 ```bash
-# 检查版本号一致性、四级格式及 CHANGELOG 已填写（无占位文字）
-python scripts/release.py check
+python -c "import os; os.startfile('CHANGELOG.md')"
+```
 
-# 运行单元测试（使用项目 .venv，并通过 PYTHONPATH=src 确保加载本地最新源码而非旧安装包）
+期望结果：系统自动用默认编辑器打开 `CHANGELOG.md`，且文件最上面已经多出了新版本的段落骨架。
+
+在文件最上面的新版本段落里，把 `在此填写本次迭代内容` 改成真实内容后按 `Ctrl+S` 保存（类似这样）：
+
+```markdown
+## [2026.1.0.1] - 2026-12-30
+
+### Bug 修复
+
+- 修复了授权回调偶发失败的问题
+```
+
+期望结果：保存后的文件中，新版本段落里不再出现 `在此填写` 四个字。
+
+### 3. 发布前检查与单元测试
+
+```bash
+python scripts/release.py check
 PYTHONPATH=src .venv/Scripts/python.exe -B -X utf8 -m unittest discover -s tests
 ```
 
-### 第 3 步：提交并发版前代码到 master
+期望输出：出现 `[OK] 版本号一致 (...)`，末尾出现 `OK`（例如 `Ran 17 tests ... OK`）。
 
-将下面的版本号替换为实际版本号后执行：
-
-```bash
-git add pyproject.toml src/phnix_nacos_mcp/__init__.py CHANGELOG.md docs/RELEASE.md README.md
-git commit -m "发布版本 v2026.2.0.0"
-git push origin master
-```
-
-### 第 4 步：清理旧产物并构建分发包
-
-全局 Python 已具备 `setuptools>=77.0` 和 `build`，加 `--no-isolation` 可避免联网重复下载构建依赖（跨平台 Windows Git Bash 命令）：
+### 4. 一键发版
 
 ```bash
-rm -rf dist build src/*.egg-info
-python -m build --no-isolation
-python -m twine check dist/*
+python scripts/release.py publish
 ```
 
-构建完成后 `dist/` 下应只有当前版本的 `.whl` 和 `.tar.gz` 两个文件。
+期望输出（示例）：最后出现 `[DONE]` 以及 PyPI 和 GitHub Release 两个链接。
 
-### 第 5 步：上传 PyPI
+```text
+[OK] master 已推送到 GitHub
+[OK] 构建完成: dist/phnix_nacos_mcp-2026.1.0.1-py3-none-any.whl（twine check PASSED）
+[OK] 构建完成: dist/phnix_nacos_mcp-2026.1.0.1.tar.gz（twine check PASSED）
+[OK] PyPI 已发布并可查询: https://pypi.org/project/phnix-nacos-mcp/2026.1.0.1/
+[OK] 附注标签已推送: v2026.1.0.1
+[OK] GitHub Release 已创建: https://github.com/xiebin1998/python-nacos-mcp/releases/tag/v2026.1.0.1
 
-从本地 `pip_token` 文件（第一行为 `pypi-...` 令牌）或环境变量 `TWINE_PASSWORD` 读取凭证上传（不要把令牌打印出来）：
+[DONE] phnix-nacos-mcp 2026.1.0.1 发版完成：
+  PyPI:           https://pypi.org/project/phnix-nacos-mcp/2026.1.0.1/
+  GitHub Release: https://github.com/xiebin1998/python-nacos-mcp/releases/tag/v2026.1.0.1
+```
+
+### 5. 复查 PyPI 已可安装
 
 ```bash
-# Windows Git Bash：TWINE_USERNAME 固定为 __token__
-export TWINE_USERNAME=__token__
-export TWINE_PASSWORD="$(head -n 1 pip_token | tr -d '\r\n')"
-python -m twine upload --non-interactive dist/phnix_nacos_mcp-*.whl dist/phnix_nacos_mcp-*.tar.gz
+python scripts/release.py verify-pypi
 ```
 
-上传成功后到 <https://pypi.org/project/phnix-nacos-mcp/#history> 确认新版本已出现，并可另建临时虚拟环境执行 `pip install phnix-nacos-mcp==<新版本号>` 做安装冒烟测试。
+期望输出：`[OK] PyPI 上已可安装 phnix-nacos-mcp==<第 1 步的新版本号>`。
 
-### 第 6 步：打 Git 标签、推送并创建 GitHub Release
+---
 
-```bash
-# 以实际版本号替换 v2026.1.0.0
-VERSION=2026.1.0.0
+## 附录 1：第 1 步 `new` / `hotfix` / `fix` 怎么选
 
-git tag -a "v${VERSION}" -m "v${VERSION}"
-git push origin "v${VERSION}"
+四级版本号格式为 `年份.新功能.紧急修复.Bug修复`（`YYYY.F.H.B`），对应的 Git 标签自动为 `v` + 版本号（如 `v2026.1.0.1`）。
 
-# 导出该版本的 GitHub Release 正文
-python scripts/release.py notes "${VERSION}" -o "release-notes-${VERSION}.md"
-```
+| 本次改了什么 | 第 1 步执行的命令 | 版本号怎么变（以 `2026.1.0.0` 为例） |
+|---|---|---|
+| 加了新功能、新接口、新模型 | `python scripts/release.py bump new` | 第二位 +1，后两位归 0 → `2026.2.0.0` |
+| 线上紧急问题修复（Hotfix） | `python scripts/release.py bump hotfix` | 第三位 +1，第四位归 0 → `2026.1.1.0` |
+| 普通 Bug 修复、小优化 | `python scripts/release.py bump fix` | 第四位 +1 → `2026.1.0.1` |
+| 跨年了第一次发版 | 上面任意一种 | 自动变成 `{今年}.1.0.0` → `2027.1.0.0` |
 
-创建 GitHub Release 有两种方式（任选其一）：
+注意：PyPI 上发过的版本号永远不能重发或覆盖；发错了就递增版本号重新走流程，不要复用旧版本号。
 
-- **网页方式（无需额外工具）**：打开 GitHub 仓库 → **Releases → Draft a new release** → 选择刚推送的 `v2026.1.0.0` 标签 → 标题填 `v2026.1.0.0` → 把导出的 `release-notes-2026.1.0.0.md` 内容粘贴到描述框 → 点击 **Publish release**。完成后删除本地临时导出的 `release-notes-*.md`。
-- **命令行方式（已安装并登录 `gh` CLI 时）**：
+## 附录 2：`publish` 一条命令替你做了什么
 
+1. 先跑 `check`：版本号不一致或 CHANGELOG 没填好会直接停下，不会上传坏包。
+2. 只提交 `pyproject.toml`、`src/phnix_nacos_mcp/__init__.py`、`CHANGELOG.md` 三个文件（提交信息 `发布版本 vX.Y.Z.W`）并推送 `master`，不会把你其他未提交的代码带进仓库。
+3. 自动挑选装有 `build`、`twine` 的 Python（本机全局 Python），清空 `dist/`、`build/` 重新构建并跑 `twine check`。
+4. 从根目录 `pip_token`（或环境变量 `TWINE_PASSWORD`）读取令牌上传到 PyPI，全程不打印令牌；上传后轮询 PyPI 接口确认能查到。
+5. 打附注标签 `vX.Y.Z.W` 并推送到 GitHub。
+6. 用本机 git 已保存的 GitHub 登录凭据调 GitHub API 创建 Release（标题 `vX.Y.Z.W`，正文取 CHANGELOG 该版本段落），不需要安装 `gh` 命令行。
+
+## 附录 3：出错了照这里处理
+
+- **报 `包含占位文字` / `版本号不一致` / `缺少 [...] 版本段落`**
+  回到第 2 步打开 `CHANGELOG.md` 改好并保存，然后从第 3 步重新执行。
+
+- **报 `未找到 PyPI 令牌` 或 PyPI `403 Invalid API Token`**
+  把新的 `pypi-...` 令牌单独一行写入仓库根目录的 `pip_token` 文件并保存，然后重新执行：
   ```bash
-  python scripts/release.py notes "${VERSION}" -o "release-notes.md"
-  gh release create "v${VERSION}" --title "v${VERSION}" --notes-file release-notes.md --latest
-  rm -f release-notes.md
+  python scripts/release.py publish
   ```
 
-## 5. 常见发版问题处理
+- **第 4 步跑到一半失败、超时、或手动按了 Ctrl+C**
+  直接再执行一次同一条命令即可（脚本支持断点重跑，不会重复报错）：
+  ```bash
+  python scripts/release.py publish
+  ```
+  已推过的 `master` 会提示最新、已传上 PyPI 的版本会自动跳过上传、已存在的标签直接推送同步、已存在的 Release 会自动用 CHANGELOG 最新正文更新。
 
-- **PyPI 报 `400 File already exists` 或版本号冲突**：说明该版本已上传过。执行 `bump fix`（或对应级别）递增版本号、补充 CHANGELOG 后重新走流程。
-- **PyPI 报 `403 Invalid API Token` 或权限不足**：检查 `pip_token` 里的令牌是否过期，或令牌作用范围是否只授权了 `phnix-nacos-mcp` 项目。
-- **构建时下载 `setuptools` 超时**：使用 `python -m build --no-isolation`，并确保当前 `python` 的 `setuptools` 版本 `>=77.0`（`python -c "import setuptools; print(setuptools.__version__)"` 查看）。
-- **忘记写 CHANGELOG 就执行检查**：`python scripts/release.py check` 会报错提示存在占位文字，填写后再重新 `check`。
+- **`git push` 报 `Failed to connect to github.com port 443`（GitHub 超时）**
+  `publish` 内置了自动重试：直连失败时会自动探测可用的 GitHub IP，起一个仅本机临时使用的转发端口重推（不改你的 git 配置、不改 hosts，TLS 证书仍正常校验）。看到 `[INFO] 直连 git push 失败，自动启用临时本地转发重试...` 属于正常自动恢复，等它跑完即可；若连备用 IP 也不通，先开启你的代理软件，再重跑一次 `python scripts/release.py publish`。
+
+- **只改了 CHANGELOG 文案，想同步刷新 GitHub Release（不重发包）**
+  ```bash
+  PYTHONUTF8=1 python -c "import sys;sys.path.insert(0,'scripts');import release;release.check();release.github_release(release.read_pyproject_version())"
+  ```
+  期望输出：`[OK] GitHub Release 已更新: https://github.com/.../releases/tag/v...`。
+
+## 附录 4：常用单条小命令
+
+```bash
+python scripts/release.py current      # 只查看当前版本号
+python scripts/release.py check        # 只检查版本号和 CHANGELOG，不发布
+python scripts/release.py notes        # 打印当前版本在 CHANGELOG 里的正文
+python scripts/release.py notes 2026.1.0.0 -o release-notes.md   # 导出指定版本正文到文件
+```
