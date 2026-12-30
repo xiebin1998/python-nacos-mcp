@@ -19,12 +19,13 @@ from v2.nacos import (
     RegisterInstanceParam,
 )
 from v2.nacos.common.nacos_exception import NOT_FOUND
-from v2.nacos.ai.model.ai_param import GetMcpServerParam
+from v2.nacos.ai.model.ai_param import GetMcpServerParam, SubscribeMcpServerParam
 from v2.nacos.ai.model.mcp.mcp import (
     McpEndpointSpec,
     McpServerBasicInfo,
     McpServerDetailInfo,
     McpServerRemoteServiceConfig,
+    McpServiceRef,
     McpToolMeta,
 )
 from v2.nacos.ai.model.mcp.registry import ServerVersionDetail
@@ -33,7 +34,6 @@ from phnix_nacos_mcp.model.mcp_param import (
     PhnixMcpTool,
     PhnixMcpToolSpecification,
     PhnixReleaseMcpServerParam,
-    PhnixSubscribeMcpServerParam,
 )
 from phnix_nacos_mcp.nacos_ai_service import PhnixNacosAIService
 from phnix_nacos_mcp.settings import NacosConfig
@@ -82,13 +82,18 @@ class PhnixNacosServer(Server[LifespanResultT, RequestT]):
             ClientConfigBuilder()
             .server_address(self._nacos_settings.SERVER_ADDR)
             .namespace_id(self._nacos_settings.NAMESPACE)
-            .access_key(self._nacos_settings.ACCESS_KEY)
-            .secret_key(self._nacos_settings.SECRET_KEY)
-            .username(self._nacos_settings.USERNAME)
-            .password(self._nacos_settings.PASSWORD)
-            .app_conn_labels(self._nacos_settings.APP_CONN_LABELS)
             .grpc_config(GRPCConfig(grpc_timeout=60000))
         )
+        if self._nacos_settings.ACCESS_KEY is not None:
+            config_builder.access_key(self._nacos_settings.ACCESS_KEY)
+        if self._nacos_settings.SECRET_KEY is not None:
+            config_builder.secret_key(self._nacos_settings.SECRET_KEY)
+        if self._nacos_settings.USERNAME is not None:
+            config_builder.username(self._nacos_settings.USERNAME)
+        if self._nacos_settings.PASSWORD is not None:
+            config_builder.password(self._nacos_settings.PASSWORD)
+        if self._nacos_settings.APP_CONN_LABELS is not None:
+            config_builder.app_conn_labels(self._nacos_settings.APP_CONN_LABELS)
         if self._nacos_settings.CREDENTIAL_PROVIDER is not None:
             config_builder.credentials_provider(self._nacos_settings.CREDENTIAL_PROVIDER)
 
@@ -116,8 +121,10 @@ class PhnixNacosServer(Server[LifespanResultT, RequestT]):
 
     async def init_tools_tmp(self) -> None:
         response = await self.request_handlers[types.ListToolsRequest](None)
-        for tool in response.root.tools:
-            self._tmp_tools[tool.name] = tool
+        result = response.root
+        if isinstance(result, types.ListToolsResult):
+            for tool in result.tools:
+                self._tmp_tools[tool.name] = tool
         self._tmp_tools_list_handler = self.request_handlers[types.ListToolsRequest]
         for tool in self._tmp_tools.values():
             tool.inputSchema = json.loads(
@@ -130,7 +137,11 @@ class PhnixNacosServer(Server[LifespanResultT, RequestT]):
     def check_tools_compatible(self, server_detail_info: McpServerDetailInfo) -> bool:
         if not server_detail_info.toolSpec or not server_detail_info.toolSpec.tools:
             return True
-        nacos_tools = {tool.name: tool for tool in server_detail_info.toolSpec.tools}
+        nacos_tools = {
+            tool.name: tool
+            for tool in server_detail_info.toolSpec.tools
+            if tool.name is not None
+        }
         local_tools = {
             name: {
                 "name": tool.name,
@@ -165,7 +176,9 @@ class PhnixNacosServer(Server[LifespanResultT, RequestT]):
                 return False, "service reference is not compatible"
         return True, ""
 
-    def is_service_ref_same(self, service_ref) -> bool:
+    def is_service_ref_same(self, service_ref: McpServiceRef | None) -> bool:
+        if service_ref is None:
+            return False
         return all(
             (
                 not expected
@@ -206,7 +219,7 @@ class PhnixNacosServer(Server[LifespanResultT, RequestT]):
 
     async def subscribe(self) -> None:
         await (await self._get_ai_service()).subscribe_mcp_server(
-            PhnixSubscribeMcpServerParam(
+            SubscribeMcpServerParam(
                 mcp_name=self.name,
                 version=self.version,
                 subscribe_callback=self._subscribe_call_back,
@@ -262,10 +275,11 @@ class PhnixNacosServer(Server[LifespanResultT, RequestT]):
             "source": f"nacos-mcp-wrapper-python-{metadata_version}",
             **(self._nacos_settings.SERVICE_META_DATA or {}),
         }
+        service_ip = self._nacos_settings.SERVICE_IP or "127.0.0.1"
         register = RegisterInstanceParam(
             group_name=group_name,
             service_name=service_name,
-            ip=self._nacos_settings.SERVICE_IP,
+            ip=service_ip,
             port=service_port,
             ephemeral=self._nacos_settings.SERVICE_EPHEMERAL,
             metadata=service_metadata,
@@ -273,7 +287,7 @@ class PhnixNacosServer(Server[LifespanResultT, RequestT]):
         deregister = DeregisterInstanceParam(
             group_name=group_name,
             service_name=service_name,
-            ip=self._nacos_settings.SERVICE_IP,
+            ip=service_ip,
             port=service_port,
             ephemeral=self._nacos_settings.SERVICE_EPHEMERAL,
         )
@@ -316,10 +330,16 @@ class PhnixNacosServer(Server[LifespanResultT, RequestT]):
                     )
                 if types.ListToolsRequest in self.request_handlers:
                     self.update_tools(server_detail_info)
-                service_ref = server_detail_info.remoteServerConfig.serviceRef
+                remote_config = server_detail_info.remoteServerConfig
+                service_ref = remote_config.serviceRef if remote_config is not None else None
+                if service_ref is None or not service_ref.serviceName:
+                    raise NacosException(
+                        f"MCP server serviceRef is incomplete: {self.name}, "
+                        f"version={self.version}"
+                    )
                 await self._register_instance(
                     service_ref.serviceName,
-                    service_ref.groupName,
+                    service_ref.groupName or "DEFAULT_GROUP",
                     port,
                 )
                 await self.subscribe()
@@ -390,7 +410,7 @@ class PhnixNacosServer(Server[LifespanResultT, RequestT]):
         if self._subscription_registered and self._nacos_ai_service is not None:
             try:
                 await self._nacos_ai_service.unsubscribe_mcp_server(
-                    PhnixSubscribeMcpServerParam(
+                    SubscribeMcpServerParam(
                         mcp_name=self.name,
                         version=self.version,
                         subscribe_callback=self._subscribe_call_back,

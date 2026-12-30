@@ -1,59 +1,131 @@
 # Phnix Nacos MCP
 
-一个用于 Nacos MCP 服务器注册和管理的 Python 包装器库。
+基于 **FastMCP + Nacos** 的 MCP 服务端 SDK。你只需要像写普通 FastMCP 一样写工具函数，SDK 会帮你自动完成 **Nacos MCP 服务发布、服务实例注册、工具变更同步**，并且开箱支持 **钉钉登录、账号密码登录、自定义身份源和 Token 鉴权**。
 
-## 功能特性
+- PyPI 包名：`phnix-nacos-mcp`
+- 代码中导入名：`phnix_nacos_mcp`
+- 要求：Python `>= 3.10`，Nacos `3.x`（需支持 MCP / AI 服务管理功能）
 
-- 支持将 MCP 服务器注册到 Nacos 服务发现平台
-- 支持多种传输协议：stdio、SSE、StreamableHTTP
-- 自动服务发现和注册
-- 兼容 Nacos MCP 生态系统
-- 可装配认证授权：内置钉钉 OAuth 登录、账号密码登录与自定义身份源扩展，对 MCP 客户端统一暴露标准 OAuth 2.1
+## 目录
 
-## 安装
+- [1. 项目介绍](#1-项目介绍)
+  - [1.1 这个 SDK 能帮你做什么](#11-这个-sdk-能帮你做什么)
+  - [1.2 使用流程总览](#12-使用流程总览)
+- [2. 开发手册](#2-开发手册)
+  - [2.1 安装 SDK](#21-安装-sdk)
+  - [2.2 快速开始：跑通第一个服务](#22-快速开始跑通第一个服务)
+  - [2.3 编写工具与出参 Schema](#23-编写工具与出参-schema)
+  - [2.4 配置 Nacos 与查看注册结果](#24-配置-nacos-与查看注册结果)
+  - [2.5 选择传输协议](#25-选择传输协议)
+  - [2.6 开启登录与接口鉴权](#26-开启登录与接口鉴权)
+  - [2.7 在工具里获取当前登录用户](#27-在工具里获取当前登录用户)
+  - [2.8 客户端怎么连接你的服务](#28-客户端怎么连接你的服务)
+  - [2.9 生产部署注意事项](#29-生产部署注意事项)
+- [3. 常见问题排查](#3-常见问题排查)
+- [4. 许可证与反馈](#4-许可证与反馈)
+
+---
+
+## 1. 项目介绍
+
+### 1.1 这个 SDK 能帮你做什么
+
+如果你用原生 FastMCP 写了一个服务，想放到公司的 Nacos 里统一管理、并且加上登录权限，自己来做通常要写很多重复代码，还容易踩坑。用 `phnix-nacos-mcp`，你只需传一个配置对象：
+
+| 你想要的能力 | SDK 帮你做了什么 |
+|---|---|
+| 服务注册到 Nacos | 启动时自动把 MCP 服务信息、工具列表（含入参 `inputSchema`、出参 `outputSchema`）、版本发布到 Nacos；HTTP 模式下同时注册服务实例（Naming），供网关或其他服务发现 |
+| Nacos 上改工具描述立刻生效 | 在 Nacos 控制台修改工具描述、参数说明，或者停用/启用某个工具，运行中的服务会自动同步，不用重启 |
+| 出参结构也能在 Nacos 看到 | 只要返回值写了 Python 类型注解，出参结构就会一起上报到 Nacos 的「出参配置」，查询时也不会丢 |
+| 退出自动清理 | 服务停止时自动从 Nacos 注销实例、取消订阅、断开连接 |
+| 钉钉 / 账号密码登录 | 不用自己写 OAuth 接口。填上钉钉应用的 Key/Secret，客户端连接时会自动弹出浏览器授权登录 |
+| 对接公司 SSO / 其他登录 | 实现一个很简单的接口类就能插进来，支持多个登录方式同时开启，用户登录时自己选 |
+| 已有 Token 鉴权 | 传一个 Token 校验函数即可，客户端带 `Authorization: Bearer xxx` 调用 |
+
+### 1.2 使用流程总览
+
+```
+1. pip 安装 SDK
+      ↓
+2. 写工具函数（@mcp.tool），配置 Nacos 地址
+      ↓
+3. （可选）选择一种登录方式，传 auth_config
+      ↓
+4. mcp.run(transport="streamable-http") 启动服务
+      ↓
+5. Nacos 控制台出现 MCP 服务和实例；客户端连接 URL 即可调用工具
+```
+
+关于认证你只需要记住一个原则：**MCP 客户端那边永远是标准的 OAuth 2.1 或 Bearer Token**。不管内部用的是钉钉扫码还是账号密码，客户端连接方式都一样；上游身份源的密钥和用户 Token 只留在你的服务端，不会发给客户端。
+
+---
+
+## 2. 开发手册
+
+### 2.1 安装 SDK
+
+从 PyPI 安装：
 
 ```bash
 pip install phnix-nacos-mcp
 ```
 
-## 快速开始
+如果直接从 GitHub 仓库安装（适合还没发到 PyPI 或需要最新代码时）：
 
-### 基本使用
+```bash
+pip install git+https://github.com/xiebin1998/python-nacos-mcp.git
+```
+
+如果你本地已经有这份源码目录，也可以直接在虚拟环境里执行可编辑安装：
+
+```bash
+# 在 python-nacos-mcp 仓库根目录执行
+pip install -e .
+```
+
+### 2.2 快速开始：跑通第一个服务
+
+先确保本地（或测试环境）有一个可以访问的 Nacos 3.x。把下面内容保存为 `server.py` 运行：
 
 ```python
 import os
-from phnix_nacos_mcp import NacosConfig, PhnixNacosMCP
 from typing import Annotated
-from pydantic import Field
+
 from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase
+from pydantic import Field
 
-# 只配置 Nacos 连接信息；注册、订阅、注销和客户端关闭由 SDK 自动处理
+from phnix_nacos_mcp import NacosConfig, PhnixNacosMCP
+
+# 1. 填写 Nacos 连接信息
 nacos_config = NacosConfig(
-    server_addr="localhost:8848",
-    namespace="public",
-    username=os.environ["NACOS_USERNAME"],
-    password=os.environ["NACOS_PASSWORD"],
+    server_addr="127.0.0.1:8848",   # Nacos 地址
+    namespace="public",             # 命名空间 ID（不是名称），比如 "public" 或 "dev"
+    username=os.getenv("NACOS_USERNAME", "nacos"),
+    password=os.getenv("NACOS_PASSWORD", "nacos"),
+    service_group="mcp-endpoints",  # 实例分组（不填默认 DEFAULT_GROUP）
 )
 
-# 创建 MCP 服务器实例
+# 2. 创建服务
 mcp = PhnixNacosMCP(
-    name="my-mcp-server",
-    version="1.0.0",
-    nacos_settings=nacos_config,
-    instructions="这是一个示例 MCP 服务器"
+    name="compute-mcp",             # MCP 服务名称
+    version="1.0.0",                # 服务版本
+    nacos_settings=nacos_config,    # 传入 NacosConfig
+    instructions="演示计算服务",
+    host="0.0.0.0",
+    port=18001,                     # HTTP 监听端口
 )
 
 
-# 添加工具
+# 3. 写工具
 @mcp.tool(description="计算两个整数相加的结果")
 def add(
-        a: Annotated[int, Field(description="被加数")],
-        b: Annotated[int, Field(description="加数")]
+    a: Annotated[int, Field(description="被加数")],
+    b: Annotated[int, Field(description="加数")],
 ) -> int:
     return a + b
 
 
-# ====================== 工具入参出参（必须继承 ArgModelBase）======================
+# 结构化入参/出参模型：继承 ArgModelBase 即可
 class MyToolInput(ArgModelBase):
     a: int = Field(description="第一个数字")
     b: int = Field(description="第二个数字")
@@ -68,555 +140,524 @@ class MyToolOutput(ArgModelBase):
 def calculate(input: MyToolInput) -> MyToolOutput:
     return MyToolOutput(
         sum=input.a + input.b,
-        product=input.a * input.b
-    )
-
-
-# 运行服务器
-if __name__ == "__main__":
-    mcp.run()
-```
-
-### 使用 stdio 传输
-
-```python
-import asyncio
-from phnix_nacos_mcp import PhnixNacosMCP
-
-mcp = PhnixNacosMCP(name="my-server", version="1.0.0")
-
-asyncio.run(mcp.run_stdio_async())
-```
-
-### 使用 SSE 传输
-
-```python
-import asyncio
-from phnix_nacos_mcp import PhnixNacosMCP
-
-mcp = PhnixNacosMCP(
-    name="my-server",
-    version="1.0.0",
-    host="0.0.0.0",
-    port=8000
-)
-
-asyncio.run(mcp.run_sse_async())
-```
-
-### 使用 StreamableHTTP 传输
-
-```python
-import asyncio
-from phnix_nacos_mcp import PhnixNacosMCP
-
-mcp = PhnixNacosMCP(
-    name="my-server",
-    version="1.0.0",
-    host="0.0.0.0",
-    port=8000
-)
-
-asyncio.run(mcp.run_streamable_http_async())
-```
-
-## MCP 工具开发规范
-
-MCP 客户端和大模型看到的不是 Python 函数实现，而是工具的名称、描述、输入 JSON Schema 和输出 JSON Schema。截图中的“工具列表”“输入配置”“出参配置”就是由下面几部分生成的：
-
-| MCP 页面内容 | Python 写法 | 建议 |
-|---|---|---|
-| 工具名称 | `@mcp.tool(name="...")` 或函数名 | 显式指定短名称，使用动词开头 |
-| 工具描述 | `@mcp.tool(description="...")` 或函数 docstring | 优先写装饰器描述，说明用途、适用范围和关键限制 |
-| 参数名称 | 函数参数名或 Pydantic 字段名 | 使用业务人员能理解的英文名，不要使用 `arg1`、`data`、`obj` |
-| 参数类型 | Python 类型注解 | 必须写类型；枚举值使用 `Literal` 或 `Enum` |
-| 参数描述 | `Annotated[T, Field(description="...")]` 或 `Field(description="...")` | 说明含义、单位、格式、边界和填写示例 |
-| 必填/可选 | 是否有默认值、是否为 `T \| None` | 必填参数不要给默认值；可选参数给合理默认值 |
-| 出参结构 | 返回值类型注解或 `ArgModelBase` 模型 | 业务结果建议使用结构化模型，不要返回无结构的大段字符串 |
-
-### 1. 推荐的简单工具写法
-
-适合参数少、返回值是单个基础类型的工具：
-
-```python
-from typing import Annotated
-from pydantic import Field
-
-@mcp.tool(
-    name="add_numbers",
-    description="计算两个整数的和。仅用于加法，不处理小数或字符串。",
-)
-def add_numbers(
-    a: Annotated[int, Field(description="第一个整数，例如 2")],
-    b: Annotated[int, Field(description="第二个整数，例如 3")],
-) -> int:
-    """返回 a 与 b 的和。"""
-    return a + b
-```
-
-这里的关键点是：
-
-- `name` 是模型调用时使用的工具名，建议稳定、简短、唯一，例如 `add_numbers`。
-- `description` 解释“什么时候调用”和“不能做什么”，不要只写“计算工具”。如果不传 `description`，SDK 会回退到函数 docstring；为了让协议描述稳定，建议显式传入 `description`。
-- `Annotated + Field(description=...)` 会生成参数描述，截图中的“第一个数字”和“第二个数字”就来自这里。
-- `int` 会生成 `integer` 类型；如果漏写类型，SDK 会按不明确的类型处理，模型更容易传错参数。
-
-### 2. 复杂入参和结构化出参
-
-当工具有多个相关字段，或者返回值包含多个业务字段时，使用 `ArgModelBase`：
-
-```python
-from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase
-from pydantic import Field
-
-
-class CalculateInput(ArgModelBase):
-    a: int = Field(description="第一个整数，例如 2")
-    b: int = Field(description="第二个整数，例如 3")
-
-
-class CalculateOutput(ArgModelBase):
-    sum: int = Field(description="两个整数的和")
-    product: int = Field(description="两个整数的积")
-
-
-@mcp.tool(
-    name="calculate_numbers",
-    description="计算两个整数的和与积，并返回两个结果。",
-)
-def calculate_numbers(input: CalculateInput) -> CalculateOutput:
-    return CalculateOutput(
-        sum=input.a + input.b,
         product=input.a * input.b,
     )
+
+
+# 4. 启动
+if __name__ == "__main__":
+    mcp.run(transport="streamable-http")
 ```
 
-这种写法会生成清晰的嵌套 Schema。截图中 `calculate` 的 `input` 对象以及下面的 `a`、`b` 字段，就是这种结构化入参的展示效果；`sum` 和 `product` 则来自结构化返回模型。
+运行后打开 Nacos 控制台，确认这两个地方（详细说明见 [2.4 配置 Nacos 与查看注册结果](#24-配置-nacos-与查看注册结果)）：
 
-### 3. 让模型只能选择合法值
+- **MCP 管理 / AI 服务管理**：切到 `public` 命名空间，能看到 `compute-mcp`（版本 `1.0.0`），点进去能看到 `add`、`calculate` 的入参和出参结构。
+- **服务管理 → 服务列表**：切到 `public` 命名空间、分组选 `mcp-endpoints`，能看到实例 `compute-mcp::1.0.0`。
+- 客户端连接地址：`http://localhost:18001/mcp`。
 
-不要只在描述中写“只能填 A、B、C”，应同时用类型约束表达：
+### 2.3 编写工具与出参 Schema
+
+工具写法完全沿用 FastMCP，客户端和大模型能看到的是工具名、描述、入参 Schema 和出参 Schema。
+
+| 展示在 Nacos / 客户端里的内容 | 你怎么写 |
+|---|---|
+| 工具名称 | `@mcp.tool(name="add")` 或直接用函数名 |
+| 工具描述 | `@mcp.tool(description="...")`（推荐显式写清楚用途和限制） |
+| 参数类型、描述、是否必填 | `Annotated[类型, Field(description="...")]`；不给默认值就是必填 |
+| 固定可选值（枚举） | `Literal["dev", "prod"]` 或 `Enum` |
+| 入参结构 `inputSchema` | 直接列函数参数，或用 `ArgModelBase` 定义一个入参模型 |
+| 出参结构 `outputSchema` | 写函数返回值类型注解（如 `-> int`、`-> MyOutput`） |
+
+**示例：枚举约束 + 行为提示**
 
 ```python
 from typing import Annotated, Literal
-from pydantic import Field
-
-
-@mcp.tool(description="查询指定环境中的服务状态。")
-def query_service_status(
-    environment: Annotated[
-        Literal["dev", "test", "prod"],
-        Field(description="运行环境，只能是 dev、test 或 prod"),
-    ],
-    service_name: Annotated[str, Field(description="服务名称，例如 order-service")],
-) -> str:
-    return f"{environment}/{service_name}: healthy"
-```
-
-`Literal` 会生成枚举约束，既帮助模型选择参数，也让服务端校验非法值。
-
-### 4. 读操作、写操作和危险操作要标注
-
-MCP 工具注解是给客户端的行为提示，不是权限控制。涉及真实写入、删除或外部副作用时，仍必须在业务代码中做鉴权和校验。
-
-```python
-from typing import Annotated
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
 
 @mcp.tool(
-    name="get_order",
-    description="读取订单详情，不修改订单数据。",
-    annotations=ToolAnnotations(
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
-    ),
+    description="查询指定环境下某个服务的运行状态，只读不修改数据。",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False),
 )
-def get_order(
-    order_id: Annotated[str, Field(description="订单编号，例如 ORD-20260401-001")],
+def get_status(
+    env: Annotated[Literal["dev", "test", "prod"], Field(description="环境名称")],
+    service_name: Annotated[str, Field(description="服务名，例如 order-service")],
 ) -> dict[str, str]:
-    return {"order_id": order_id, "status": "ready"}
+    return {"env": env, "service": service_name, "status": "healthy"}
 ```
 
-标注建议：
+**写工具的几个实用建议**：
 
-- 查询、读取、计算：`readOnlyHint=True`。
-- 创建、更新、发送：`readOnlyHint=False`；如果重复调用不会产生额外影响，再设置 `idempotentHint=True`。
-- 删除、取消、覆盖：`destructiveHint=True`。
-- 会访问不受服务控制的外部系统或开放数据：`openWorldHint=True`。
+- 描述写「**做什么 + 什么时候用 + 限制条件**」，不要只写「查询」「处理」这类空泛词。例如：`查询指定设备近 24 小时状态，最多返回 100 条`。
+- 涉及数据库、网络请求的耗时工具用 `async def` 定义。
+- **改工具后怎么发布**：
+  - 只是在 Nacos 控制台改描述、改参数说明、开关某个工具 → 运行中的服务会自动热更新，**不用改代码也不用重启**。
+  - 增删工具、改参数类型/名称、改返回字段 → 把 `PhnixNacosMCP(version="1.0.1")` 的版本号往上加一版再启动。同名同版本不允许改入参结构，否则启动会被拒绝（详见 [2.4 配置 Nacos 与查看注册结果](#24-配置-nacos-与查看注册结果)）。
 
-### 5. 工具描述怎么写最好
+### 2.4 配置 Nacos 与查看注册结果
 
-推荐使用“动作 + 对象 + 范围/限制 + 结果”的句式：
+#### 2.4.1 NacosConfig 配置项
 
-```text
-查询指定设备在时间范围内的运行状态，最多返回 100 条记录；时间使用 ISO 8601 格式。
+`NacosConfig` 在 `phnix_nacos_mcp` 中导入，传给了 `PhnixNacosMCP(nacos_settings=...)`。所有配置项如下（带默认值的都可以不写）：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `server_addr` | `"127.0.0.1:8848"` | Nacos 地址（`IP:端口` 或 `域名:端口`） |
+| `namespace` | `"public"` | 命名空间 **ID**（注意不是控制台上显示的中文名；自定义命名空间要去控制台复制那串 ID） |
+| `username` | `None` | Nacos 登录用户名（Nacos 没开鉴权可不填） |
+| `password` | `None` | Nacos 登录密码 |
+| `access_key` / `secret_key` | `None` | 阿里云 MSE / RAM 的 AccessKey 和 SecretKey（使用阿里云 Nacos 时填） |
+| `service_ip` | 自动获取 | 注册到 Nacos 的实例 IP。**跨机器或 Docker 部署建议显式指定为真实 IP** |
+| `service_port` | 使用 `mcp` 的 `port` | 注册到 Nacos 的实例端口（比如外层 Nginx 转发，可单独指定对外端口） |
+| `service_group` | `"DEFAULT_GROUP"` | 服务实例所在的分组 |
+| `service_name` | `"{name}::{version}"` | 实例在 Nacos 服务列表里的名字，默认是 `服务名::版本号` |
+| `service_ephemeral` | `True` | 是否临时实例。默认 `True`（进程下线自动摘除，推荐保持默认） |
+| `service_metadata` | `{}` | 附加到实例上的自定义元数据字典，如 `{"zone": "gz1"}` |
+
+> 如果你习惯用 `nacos_mcp_wrapper` 的 `NacosSettings`，`nacos_settings` 参数也直接支持。它还支持以 `NACOS_MCP_SERVER_` 为前缀的环境变量自动注入（例如 `NACOS_MCP_SERVER_SERVER_ADDR`、`NACOS_MCP_SERVER_NAMESPACE`、`NACOS_MCP_SERVER_USERNAME`、`NACOS_MCP_SERVER_PASSWORD`）。
+
+#### 2.4.2 启动时 Nacos 里发生了什么
+
+- **第一次用这个 `name + version` 启动**：SDK 会在 Nacos 里新建 MCP 定义并写入全部工具，然后注册一个实例并订阅变更。
+- **Nacos 已经有这个 `name + version`**：SDK 不会覆盖创建，而是先核对「协议类型、工具名称列表、`inputSchema`、分组和服务引用」是否一致：
+  - **一致**：直接用你本地的服务挂上这个版本，并应用 Nacos 上的描述配置。
+  - **不一致**：启动直接报错退出并提示 `MCP server is not compatible`（防止把线上正在用的工具协议改坏）。这时**把 `version` 改大一号**（例如 `1.0.0` → `1.0.1`）重新启动即可。
+
+#### 2.4.3 控制台去哪里看服务
+
+很多“注册了但控制台找不到”的情况，都是看错了命名空间或分组。对照下表检查：
+
+| 想确认的内容 | 在 Nacos 哪里看 | 要注意的选择项 |
+|---|---|---|
+| MCP 元数据、工具列表、入参出参 | MCP 管理（或 AI 服务管理） | 左上角命名空间必须切到 `namespace` 对应的那个（比如代码写了 `dev`，就别停在默认的 `public`） |
+| 后端实例 IP、端口、健康状态 | 服务管理 → 服务列表 | ① 命名空间同上；② 分组选 `service_group`（例如 `mcp-endpoints`，默认 `DEFAULT_GROUP`）；③ 搜服务名 `compute-mcp::1.0.0`（默认带 `::版本号` 后缀） |
+
+> 网络小提醒：Nacos 3.x SDK 通信除了 `8848`（HTTP）还会用 **`9848`**（gRPC，即主端口 + 1000）。如果是远程服务器或 Docker 部署，记得确认 9848 端口能连通。
+
+### 2.5 选择传输协议
+
+通过 `mcp.run(transport=...)` 指定，支持三种：
+
+| 传输方式 | 参数值 | 适用场景 | 客户端连接地址 | Nacos 表现 |
+|---|---|---|---|---|
+| Streamable HTTP（推荐） | `"streamable-http"` | 远程部署、给 Web/Agent 平台调用、需要 OAuth 登录 | `http://<host>:<port>/mcp`（默认路径） | 发布 MCP 元数据 + 注册实例 |
+| SSE | `"sse"` | 需要兼容老版只支持 SSE 的客户端 | `http://<host>:<port>/sse`（默认路径） | 发布 MCP 元数据 + 注册实例 |
+| Stdio | `"stdio"` | 本地子进程方式运行（由客户端拉起的本地工具） | 无 URL，客户端通过命令行拉起 | 只发布 MCP 元数据，不注册实例 |
+
+- 想改默认路径：在 `PhnixNacosMCP(..., streamable_http_path="/mcp", sse_path="/sse")` 里改，改了路径后客户端 URL 和 `resource_server_url` 要一起跟着改。
+- **不用 `mcp.run()` 的同步方式**：如果你外层已经有 `asyncio` 事件循环，可以直接 `await mcp.run_streamable_http_async()`（或 `run_sse_async()` / `run_stdio_async()`）。这些 `run_*_async` 方法在退出时会自动帮你执行注销清理。
+- **关闭服务清理**：一般正常按 `Ctrl+C` 就会自动注销。如果你是自己托管生命周期，关闭前调用 `await mcp.shutdown()` 即可。
+- `stdio` 小提醒：`stdio` 发布到 Nacos 的记录不带实例引用，**不要用同一个 `name + version` 反复以 `stdio` 启动**，每次本地改代码调 `stdio` 时顺手把 `version` 改一下（如 `0.0.1`、`0.0.2`）就不会冲突。
+
+### 2.6 开启登录与接口鉴权
+
+想让客户端连你的服务前先登录或验证 Token，给 `PhnixNacosMCP` 传一个 `auth_config` 参数就行。
+
+下面 4 种方式按需任选一种（`auth_config` 不能和 FastMCP 原生的 `auth`、`auth_server_provider`、`token_verifier` 同时传，会报参数冲突）。
+
+> 鉴权只对 HTTP 方式（`streamable-http`、`sse`）生效；`stdio` 不经过网络 HTTP，不启用 HTTP 鉴权。
+
+#### 方式一：钉钉扫码 / 授权登录（`OAuthAuthConfig` + `DingTalkAuth`）
+
+**第 1 步：准备钉钉应用**
+
+在[钉钉开发者后台](https://open.dingtalk.com/)用企业内部应用（没有就新建一个）：
+
+1. 拿到 **Client ID（AppKey）** 和 **Client Secret（AppSecret）**。
+2. 在「权限管理」开通 **`Contact.User.Read`**（获取用户个人信息）权限。
+3. 在「应用开发 → 登录与分享 → 回调域名/回调地址」（部分版本叫「开发配置 → 安全设置 → 重定向 URL」）添加回调地址：
+   - 默认格式：`{issuer_url}/oauth/callback/dingtalk`。
+   - 例如下面代码 `issuer_url="http://localhost:18001"`，白名单就填 `http://localhost:18001/oauth/callback/dingtalk`。
+   - 如果这个输入框提示**只能填域名不能带路径**，就填 `http://localhost:18001`。
+   - 已经有线上地址的话，用英文逗号 `,` 分隔追加，别覆盖原来的。
+
+**第 2 步：把密钥写进环境变量（推荐建 `.env` 文件）**
+
+在启动脚本同目录建一个 `.env` 文件（不要提交到 Git）：
+
+```dotenv
+DINGTALK_CLIENT_ID=ding你的ClientID
+DINGTALK_CLIENT_SECRET=你的ClientSecret
+# 如果回调地址不是默认的，可以手动指定（可选）：
+# DINGTALK_CALLBACK_URL=http://localhost:18001/oauth/callback/dingtalk
 ```
 
-避免以下写法：
-
-```text
-查询工具
-处理数据
-获取信息
-```
-
-每个工具至少要说清楚：
-
-1. 它解决什么问题；
-2. 什么情况下应该调用；
-3. 参数有什么格式或边界；
-4. 会不会修改数据、发送消息或产生费用；
-5. 返回结果包含什么。
-
-### 6. 同步和异步工具
-
-工具内部有网络、数据库、文件或其他 I/O 操作时使用 `async def`，不要在异步工具中阻塞事件循环：
+**第 3 步：代码里挂上 `auth_config`**
 
 ```python
-@mcp.tool(description="根据关键词查询商品列表。")
-async def search_products(
-    keyword: Annotated[str, Field(description="商品关键词，不能为空")],
-) -> list[dict[str, str]]:
-    return await product_service.search(keyword)
+from dotenv import load_dotenv
+from phnix_nacos_mcp import NacosConfig, PhnixNacosMCP
+from phnix_nacos_mcp.auth import DingTalkAuth, OAuthAuthConfig
+
+load_dotenv()  # 自动把 .env 里的 DINGTALK_* 读进环境变量
+
+mcp = PhnixNacosMCP(
+    name="compute-mcp",
+    version="1.0.0",
+    nacos_settings=NacosConfig(server_addr="127.0.0.1:8848", namespace="dev"),
+    host="0.0.0.0",
+    port=18001,
+    auth_config=OAuthAuthConfig(
+        providers=[DingTalkAuth()],                    # 不配参数就自动读上面的环境变量
+        issuer_url="http://localhost:18001",           # 用户浏览器能访问到的你这个服务的根地址
+        resource_server_url="http://localhost:18001/mcp",  # 客户端最终要连的 MCP 完整地址
+    ),
+)
+
+
+@mcp.tool(description="加法")
+def add(a: int, b: int) -> int:
+    return a + b
+
+
+if __name__ == "__main__":
+    mcp.run(transport="streamable-http")
 ```
 
-### 7. 开发检查清单
+**效果**：客户端（如 Qoder、MCP Inspector）连接 `http://localhost:18001/mcp` 时，会自动打开浏览器跳到钉钉授权页 → 用户授权后进入内置的「**Phnix MCP 授权成功**」页面（显示用户昵称，约 1.5 秒自动跳回客户端完成连接，也可点按钮立即跳转）。Token 的签发、刷新、过期校验全部由 SDK 自动处理。
 
-新增工具后逐项检查：
+**常用自定义项**：
 
-- 工具名是否短、稳定、唯一，并且能表达动作；
-- 工具描述是否说明适用场景和限制；
-- 所有参数是否都有准确类型；
-- 所有参数是否都有业务含义描述；
-- 金额、温度、时间、数量等单位是否写清楚；
-- 枚举值是否用 `Literal` 或 `Enum` 约束；
-- 可选参数是否有合理默认值；
-- 返回值是否有明确的结构和字段描述；
-- 写入、删除和外部调用是否标注了工具提示，并在代码中做真实鉴权；
-- 是否在 MCP Inspector 或实际客户端中检查了 `tools/list` 展示结果。
+- **想换回调路径**：`DingTalkAuth(callback_url="https://你的域名/custom/cb")`。传了之后本地监听路由会自动跟着变成 `/custom/cb`（钉钉后台白名单也要同步改成这个新地址，且不能带 `?` 后面的参数）。
+- **密钥不想放环境变量**：也可以直接写 `DingTalkAuth(client_id="dingxxx", client_secret="xxx")`（同样支持环境变量 `DINGTALK_APP_KEY` / `DINGTALK_APP_SECRET`）。
+- **不想自动注册客户端（关掉 DCR）**：设置 `OAuthAuthConfig(..., dcr_enabled=False)`。默认 `dcr_enabled=True` 客户端可以自动注册，接入最省事。
 
-## 认证授权（可装配）
+#### 方式二：自定义账号密码登录（`CustomPasswordAuth`）
 
-通过 `PhnixNacosMCP(..., auth_config=...)` 传入认证配置即可开启鉴权。支持两种模式：
-
-| 配置类 | 适用场景 | 对客户端的认证方式 |
-|---|---|---|
-| `OAuthAuthConfig` | 需要用户登录授权（钉钉、账号密码、自定义身份源） | 标准 OAuth 2.1 授权码 + PKCE（S256） |
-| `TokenAuthConfig` | 已有 Token 体系，只想做接口级校验 | 纯 Bearer Token 校验（无登录跳转） |
-
-### 工作原理
-
-外层和内层分开，因此 OAuth 2.1 客户端与 OAuth 2.0 身份源可以同时兼容：
-
-- **外层（MCP 客户端 ↔ 本 MCP 服务）**：统一走 OAuth 2.1 授权码 + PKCE（S256），自动提供 `/.well-known/oauth-authorization-server`、`/.well-known/oauth-protected-resource`、`/authorize`、`/token`、`/register`（动态客户端注册 DCR）、`/revoke` 端点，支持刷新 Token 轮换和撤销。
-- **内层（本服务 ↔ 身份源）**：由多态接口 `BaseAuthProvider` 适配。钉钉走它自己的 OAuth 2.0 授权码流程，账号密码走登录表单，各走各的协议，由内置的 `McpOAuthBroker` 翻译成外层的 OAuth 2.1 授权码。
-
-```
-MCP Client (Claude / Inspector / 自研 Agent)
-    │  OAuth 2.1 + PKCE（Bearer Token）
-    ▼
-PhnixNacosMCP（McpOAuthBroker 统一签发/校验 Token）
-    │
-    ├─ DingTalkAuth       → 钉钉 OAuth 2.0（扫码/免登授权）
-    ├─ CustomPasswordAuth → 业务账号密码登录表单
-    └─ 自定义 Provider    → 继承 BaseAuthProvider 自行接入任意身份源
-```
-
-> 认证只在 HTTP 传输（`streamable-http` / `sse`）下生效，`stdio` 传输不经过 HTTP 鉴权。
-
-### 钉钉登录（内置）
-
-1. 在[钉钉开发者后台](https://open.dingtalk.com/)创建**企业内部应用**，开通 `Contact.User.Read`（获取用户个人信息）权限，拿到 **AppKey** 和 **AppSecret**。
-2. 在钉钉开放平台的应用详情页「**应用开发 → 登录与分享（或「钉钉登录与分享」）→ 回调域名/回调地址**」中添加回调地址（部分版本控制台入口在「开发配置 → 安全设置 → 重定向URL」，以报错提示或页面实际字段为准）。默认地址为：
-
-   ```text
-   {issuer_url}/oauth/callback/dingtalk
-   ```
-
-   例如本地调试填 `http://localhost:8000/oauth/callback/dingtalk`（`localhost` 可用 HTTP，正式环境非 localhost 地址强制要求 HTTPS）。若该输入框提示只能填域名，则填 `http://localhost:8000`；支持多个值时保留原有线上地址，用英文逗号 `,` 分隔追加。必须与代码实际使用的回调地址一致。
-
-   **默认内置「Phnix MCP 授权成功」网页**：登录成功后会先展示内置的 Phnix MCP 授权成功页（显示登录人昵称），并在约 1.5 秒后自动跳回 MCP 客户端（如 Qoder）自己的回调地址完成连接（也可点击页面按钮立即跳转），失败则显示内置错误页。如需自定义回调 URL，有两种配置方式，优先级为 **构造参数 `callback_url` > 环境变量 `DINGTALK_CALLBACK_URL` > 默认地址**：
-
-   - 构造参数：`DingTalkAuth(callback_url="https://mcp.example.com/auth/dingtalk/cb")`
-   - 环境变量（`.env` 文件中加一行即可）：
-     ```bash
-     DINGTALK_CALLBACK_URL=http://localhost:8000/oauth/callback/dingtalk
-     ```
-
-   自定义回调地址会原样传给钉钉，同时本地也会自动在 URL 的路径部分（如 `/auth/dingtalk/cb`）挂载回调路由，保持监听路由与对外回调地址一致。注意自定义回调地址不能包含 query 或 fragment 参数，且改了地址后要同步修改钉钉后台白名单。
-
-3. 设置环境变量并启动服务（`mcp.run()` 默认传输方式按你的部署选择，HTTP 鉴权需使用 `streamable-http` 或 `sse`）：
-
-   ```bash
-   export DINGTALK_CLIENT_ID=dingxxxxxxxx
-   export DINGTALK_CLIENT_SECRET=xxxxxxxxxxxxxxxx
-   # 可选：自定义回调地址（不配则用默认 {issuer_url}/oauth/callback/dingtalk）
-   # export DINGTALK_CALLBACK_URL=http://localhost:8000/oauth/callback/dingtalk
-   ```
-
-   ```python
-   import os
-   from dotenv import load_dotenv
-   from phnix_nacos_mcp import NacosConfig, PhnixNacosMCP
-   from phnix_nacos_mcp.auth import OAuthAuthConfig, DingTalkAuth, get_current_user, get_upstream_token
-
-   load_dotenv()  # 读取本地 .env（DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET / DINGTALK_CALLBACK_URL）
-
-   mcp = PhnixNacosMCP(
-       name="my-mcp-server",
-       version="1.0.0",
-       nacos_settings=NacosConfig(
-           server_addr="localhost:8848",
-           username=os.environ["NACOS_USERNAME"],
-           password=os.environ["NACOS_PASSWORD"],
-       ),
-       host="0.0.0.0",
-       port=8000,
-       auth_config=OAuthAuthConfig(
-           providers=[DingTalkAuth()],  # 也可传 callback_url="http://localhost:8000/custom/cb" 自定义回调
-           issuer_url="http://localhost:8000",
-           resource_server_url="http://localhost:8000/mcp",
-       ),
-   )
-
-
-   @mcp.tool(description="查询当前登录用户的钉钉身份")
-   def whoami() -> dict:
-       user = get_current_user()
-       # user.user_id 为钉钉 unionId；user.display_name 为昵称
-       return {
-           "user_id": user.user_id,
-           "display_name": user.display_name,
-           "provider": user.provider,
-       }
-
-
-   @mcp.tool(description="调用钉钉接口示例（读取上游凭证）")
-   def call_dingtalk_api() -> dict:
-       upstream_token = get_upstream_token()  # 服务端保存的钉钉 userAccessToken，不会返回给 MCP 客户端
-       # 用 upstream_token 调钉钉业务接口即可；注意检查 token 是否过期
-       return {"has_dingtalk_token": bool(upstream_token)}
-
-
-   if __name__ == "__main__":
-       mcp.run(transport="streamable-http")
-   ```
-
-4. 用支持 OAuth 的客户端（如 MCP Inspector 或 `mcp` 官方客户端）连接 `http://localhost:8000/mcp`，客户端会自动完成元数据发现、动态注册、跳转钉钉授权、换取 Token 并携带 Token 调用工具。
-
-### 在工具里获取当前用户
-
-| 函数 | 返回值 | 说明 |
-|---|---|---|
-| `get_current_user()` | `AuthUser` | 当前登录用户：`user_id`、`username`、`display_name`、`provider`、`extra` |
-| `get_upstream_token()` | `str \| None` | 上游身份源签发的 Token（如钉钉 `userAccessToken`），仅保存在服务端 |
-| `get_current_access_token()` | `AccessToken` | 本服务签发给客户端的 Token 对象（含 `client_id`、`scopes` 等） |
-
-`TokenAuthConfig` 模式下 Token 对象没有 `AuthUser` 信息，调用 `get_current_user()` 会抛出 `RuntimeError`。
-
-### 自定义授权登录
-
-**方式一：账号密码登录（`CustomPasswordAuth`）**
-
-只需要传一个异步校验函数，返回 `AuthUser` 表示通过、返回 `None` 表示账号或密码错误（页面会提示并允许重试）：
+如果你的用户体系在业务后台（比如内部管理系统账号），只需要写一个异步函数：账号密码对就返回 `AuthUser`，不对就返回 `None`。
 
 ```python
 import httpx
-from phnix_nacos_mcp.auth import OAuthAuthConfig, CustomPasswordAuth, AuthUser
+from phnix_nacos_mcp.auth import AuthUser, CustomPasswordAuth, OAuthAuthConfig
 
 
-async def verify_crm_account(username: str, password: str) -> AuthUser | None:
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        resp = await client.post("https://crm.example.com/api/login", json={"username": username, "password": password})
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
-        return AuthUser(
-            user_id=str(data["userId"]),
-            username=username,
-            display_name=data.get("realName"),
-            extra={"role": data.get("role", "")},
+async def check_password(username: str, password: str) -> AuthUser | None:
+    # 换成你自己的用户校验逻辑：查数据库、调业务后台登录接口都可以
+    async with httpx.AsyncClient(timeout=5) as client:
+        resp = await client.post(
+            "https://your-admin.example.com/api/login",
+            json={"username": username, "password": password},
         )
+    if resp.status_code != 200:
+        return None
+    info = resp.json()
+    return AuthUser(
+        user_id=str(info["id"]),
+        username=username,
+        display_name=info.get("nickname"),
+        extra={"role": info.get("role")},  # 想带什么业务字段都可以放 extra
+    )
 
 
 auth_config = OAuthAuthConfig(
-    providers=[CustomPasswordAuth(verify_crm_account, title="CRM 账号登录")],
-    issuer_url="https://mcp.example.com",
-    resource_server_url="https://mcp.example.com/mcp",
+    providers=[CustomPasswordAuth(check_password, title="内部账号登录")],
+    issuer_url="http://localhost:18001",
+    resource_server_url="http://localhost:18001/mcp",
 )
 ```
 
-**方式二：继承 `BaseAuthProvider` 接入任意第三方 OAuth / SSO**
+`CustomPasswordAuth` 参数：
 
-实现两个方法即可被 Broker 装配：`start_login` 返回响应（302 跳转第三方授权页，或返回 HTML 页面），`register_routes` 里注册自己的回调路由并在验证身份后调用 `await broker.complete_login(...)` 收口（自动签发 MCP 授权码并返回内置「Phnix MCP 授权成功」网页，页面自动跳回客户端完成连接）。例如未来芬尼云 OAuth 2.0 上线后，也按这个接口扩展：
+- 第一个位置参数 `authenticate`：上面的异步校验函数。
+- `title="账号密码登录"`（可选）：登录网页上显示的标题。
+- `name="custom"`（可选）：身份源标识；同时开多个密码登录时才需要改不同的 `name`。
 
-```python
-from urllib.parse import urlparse
+登录时用户看到的是内置的账号密码表单；密码错误会提示重试，不会把内部报错堆栈暴露给页面。
 
-from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
-from phnix_nacos_mcp.auth import BaseAuthProvider, LoginContext, AuthUser
-from phnix_nacos_mcp.auth.broker import McpOAuthBroker
+#### 方式三：同时开启多种登录方式
 
-
-class MyCompanySSO(BaseAuthProvider):
-    name = "company-sso"          # 字母、数字、下划线、短横线；同一服务内不可重复
-    display_name = "公司统一认证"   # 多种登录方式同时启用时展示在选择页
-
-    def __init__(self, client_id: str, client_secret: str):
-        self.client_id = client_id
-        self.client_secret = client_secret
-
-    async def start_login(self, ctx: LoginContext) -> Response:
-        # ctx.txn_id 作为上游 state，回调时原样带回，用于防 CSRF 与一次性消费
-        url = f"https://sso.example.com/oauth2/authorize?client_id={self.client_id}&response_type=code&redirect_uri={ctx.callback_url}&state={ctx.txn_id}"
-        return RedirectResponse(url, status_code=302)
-
-    def register_routes(self, mcp, broker: McpOAuthBroker) -> None:
-        async def callback(request: Request) -> Response:
-            code = request.query_params.get("code", "")
-            txn_id = request.query_params.get("state", "")
-            if not code or not await broker.has_login_txn(txn_id):
-                return broker.login_error_response("登录参数无效或会话已过期")
-            # 1. 用 code 向上游换 token（POST client_id/client_secret/code）
-            # 2. 拉取上游用户信息
-            # 3. 成功后交给 broker 完成 MCP 侧授权码签发（txn_id 会被一次性消费）
-            return await broker.complete_login(
-                txn_id,
-                AuthUser(user_id="upstream-user-id", username="zhangsan", display_name="张三"),
-                upstream_token="upstream-access-token",
-            )
-
-        callback_path = urlparse(broker.callback_url(self.name)).path
-        mcp.custom_route(callback_path, methods=["GET"])(callback)
-```
-
-`broker.callback_url(provider_name)` 是回调地址的唯一计算入口：若 Provider 设置了 `self.callback_url` 则直接返回它，否则拼出默认地址 `{issuer_url}/oauth/callback/{provider.name}`。把 `start_login` 里的 `ctx.callback_url` 传给第三方授权页、并在 `register_routes` 里按 `urlparse(broker.callback_url(self.name)).path` 挂载路由，自定义回调地址时监听路由与回调 URL 会自动保持一致。
-
-### 同时启用多个登录方式
-
-把多个 Provider 放进 `providers` 列表即可，用户在 `/oauth/login` 页面选择登录方式，也可以用 `?provider=dingtalk` 直达指定身份源：
+把多个 Provider 放进 `providers` 列表即可（每个 Provider 的 `name` 不能重复）：
 
 ```python
 auth_config = OAuthAuthConfig(
     providers=[
-        DingTalkAuth(),                                  # name="dingtalk"
-        CustomPasswordAuth(verify_crm_account, name="crm", title="CRM 登录"),
+        DingTalkAuth(),  # name 默认是 "dingtalk"
+        CustomPasswordAuth(check_password, name="local", title="账号密码登录"),
     ],
-    issuer_url="https://mcp.example.com",
-    resource_server_url="https://mcp.example.com/mcp",
+    issuer_url="http://localhost:18001",
+    resource_server_url="http://localhost:18001/mcp",
 )
 ```
 
-### 纯 Token 校验模式（兼容已有 Token 体系）
+效果：只有一个 Provider 时直接进它的登录页；配置了多个 Provider 时，浏览器会先弹出一个「选择登录方式」的页面让用户自己点选。
 
-不需要登录跳转、客户端已经持有 Token 时，传入实现了 `TokenVerifier` 的校验器（校验逻辑比如查 Redis、调统一认证接口）：
+#### 方式四：客户端已经有 Token，只校验 Token（`TokenAuthConfig`）
+
+不需要登录页面，客户端直接带请求头调用时使用：
 
 ```python
 from mcp.server.auth.provider import AccessToken, TokenVerifier
+from phnix_nacos_mcp import NacosConfig, PhnixNacosMCP
 from phnix_nacos_mcp.auth import TokenAuthConfig
 
 
 class MyTokenVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
-        # 校验 token，合法返回 AccessToken（可填 client_id、scopes），非法返回 None
-        ...
+        # 在这里校验 token（查 Redis / 验签 JWT / 调认证中心），通过就返回 AccessToken，不通过返回 None
+        if token != "my-test-token":
+            return None
+        return AccessToken(
+            token=token,
+            client_id="caller-app",
+            scopes=["mcp:tools"],
+        )
 
-auth_config = TokenAuthConfig(
-    token_verifier=MyTokenVerifier(),
-    resource_server_url="https://mcp.example.com/mcp",
-    required_scopes=["mcp:tools"],
+
+mcp = PhnixNacosMCP(
+    name="compute-mcp",
+    version="1.0.0",
+    nacos_settings=NacosConfig(),
+    port=18001,
+    auth_config=TokenAuthConfig(
+        token_verifier=MyTokenVerifier(),
+        resource_server_url="http://localhost:18001/mcp",
+        required_scopes=["mcp:tools"],  # 可选：要求 token 必须包含的权限范围
+    ),
 )
+
+if __name__ == "__main__":
+    mcp.run(transport="streamable-http")
 ```
 
-`auth_config` 不能与 `PhnixNacosMCP` 原生的 `auth`、`auth_server_provider`、`token_verifier` 参数同时传入，混用会抛出 `ValueError`。
+> 注意：这种方式没有用户登录过程，所以在工具里**不要调 `get_current_user()`**（会报 `RuntimeError`）；如果需要用户信息，可以在你的 `verify_token` 里解析后自己通过其他方式获取。
 
-### OAuthAuthConfig 常用参数与生产注意事项
+#### 扩展：接入公司自有的 OAuth 2.0 / SSO（`BaseAuthProvider`）
 
-| 参数 | 默认值 | 说明 |
+如果后续公司有自己的 OAuth 2.0 授权平台，或者别的第三方平台，只要继承 `BaseAuthProvider` 写两个小方法：
+
+1. `start_login(self, ctx)`：跳转到对方授权页（带上 `ctx.callback_url` 和 `ctx.txn_id`）。
+2. `register_routes(self, mcp, broker)`：注册回调路由，拿到用户身份后调 `await broker.complete_login(...)` 收尾，后面的发授权码、跳回客户端页面都由框架接手。
+
+模板如下（替换 URL 和解析用户信息的逻辑即可直接用）：
+
+```python
+from urllib.parse import urlencode, urlparse
+
+import httpx
+from starlette.requests import Request
+from starlette.responses import RedirectResponse
+
+from phnix_nacos_mcp.auth import AuthUser, BaseAuthProvider
+
+
+class CompanyOAuth(BaseAuthProvider):
+    name = "company"                  # 唯一英文名（字母、数字、_、-）
+    display_name = "公司统一登录"       # 选择页面上显示的名字
+
+    def __init__(self, client_id: str, client_secret: str):
+        self.client_id = client_id
+        self.client_secret = client_secret
+
+    async def start_login(self, ctx):
+        # ctx.txn_id 当 state 传给上游，回调会原样带回来
+        params = urlencode({
+            "client_id": self.client_id,
+            "response_type": "code",
+            "redirect_uri": ctx.callback_url,
+            "state": ctx.txn_id,
+        })
+        return RedirectResponse(f"https://sso.example.com/oauth/authorize?{params}")
+
+    def register_routes(self, mcp, broker):
+        async def callback(request: Request):
+            code = request.query_params.get("code", "")
+            state = request.query_params.get("state", "")
+            if not code or not await broker.has_login_txn(state):
+                return broker.login_error_response("登录已过期，请重新发起")
+
+            # 1. code 换上游 token；2. 查用户信息
+            async with httpx.AsyncClient(timeout=10) as client:
+                token_res = await client.post("https://sso.example.com/oauth/token", data={
+                    "grant_type": "authorization_code",
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                    "code": code,
+                    "redirect_uri": broker.callback_url(self.name),
+                })
+            if token_res.status_code != 200:
+                return broker.login_error_response("上游 Token 兑换失败")
+
+            upstream_token = token_res.json()["access_token"]
+            # 假设从上游拿到了用户 id 和昵称，组装成 AuthUser：
+            user = AuthUser(user_id="123", username="zhangsan", display_name="张三")
+
+            # 收尾：框架自动生成授权码并展示「Phnix MCP 授权成功」页跳回客户端
+            return await broker.complete_login(state, user, upstream_token=upstream_token)
+
+        path = urlparse(broker.callback_url(self.name)).path
+        mcp.custom_route(path, methods=["GET"])(callback)
+```
+
+默认回调地址是 `{issuer_url}/oauth/callback/company`。如果第三方要求特殊回调路径，在类里加 `callback_url = "https://你的域名/my/cb"` 或实例化后赋值 `self.callback_url` 即可，上面的路由挂载代码会自动用同一个地址。
+
+### 2.7 在工具里获取当前登录用户
+
+开启了 `OAuthAuthConfig`（方式一、二、三或自定义身份源）后，可以在任意工具函数里直接调用以下函数（从 `phnix_nacos_mcp.auth` 导入）：
+
+| 函数 | 返回内容 | 说明 |
 |---|---|---|
-| `providers` | 必填 | `BaseAuthProvider` 列表，至少一个，`name` 不可重复 |
-| `issuer_url` | 必填 | 本服务的对外访问根地址（如 `https://mcp.example.com`）；非 localhost 必须 HTTPS |
-| `resource_server_url` | `issuer_url` | 受保护的 MCP 资源地址，通常是 `{issuer_url}/mcp`，需与客户端实际请求的 URL 匹配 |
-| `scopes` | `["mcp:tools"]` | 支持的 scope 列表 |
-| `required_scopes` | `None` | 访问 MCP 端点强制要求的 scope |
-| `store` | `InMemoryTokenStore()` | 客户端、授权事务、会话与 Token 存储实现 |
-| `access_token_ttl` / `refresh_token_ttl` | `3600` / `30 天` | MCP Token 有效期（秒），刷新时旧 Token 立即失效 |
-| `dcr_enabled` | `True` | 是否开放 `/register` 动态客户端注册 |
-| `allowed_redirect_uri_prefixes` | `None` | 限制客户端注册时的 `redirect_uri` 前缀白名单（建议生产配置） |
-| `static_clients` | `None` | 预注册的 `OAuthClientInformationFull` 列表（关闭 DCR 时使用） |
+| `get_current_user()` | `AuthUser` | 当前登录的人。字段有：`user_id`（钉钉下是 unionId）、`username`、`display_name`（昵称）、`provider`（哪个身份源登录的，如 `"dingtalk"`）、`extra`（自定义扩展字段） |
+| `get_upstream_token()` | `str \| None` | 上游身份源给的 Token（钉钉模式下是钉钉的 `userAccessToken`），可以用它在服务端调钉钉接口；账号密码模式下为 `None` |
+| `get_current_access_token()` | `AccessToken` | 本次请求携带的、由本服务签发的 Token 对象（含 `client_id`、`scopes`） |
 
-生产环境注意：
+示例——区分当前是谁在用，并调用钉钉接口：
 
-1. **HTTPS 与回调一致性**：非 `localhost`/`127.0.0.1` 的 `issuer_url` 与自定义 `callback_url` 必须是 HTTPS（否则启动时报错）；钉钉后台登记的回调地址必须和实际生效的回调地址（默认 `{issuer_url}/oauth/callback/dingtalk`，或自定义的 `callback_url` / `DINGTALK_CALLBACK_URL`）完全一致。
-2. **默认内存存储仅限单进程**：默认 `InMemoryTokenStore` 保存在当前进程内存中，服务重启后所有已签发的 Token 失效；多副本部署时请求必须落在同一实例（会话保持），或实现 `TokenStore` 接口（异步方法，见 `phnix_nacos_mcp.auth.store`）用 Redis 等共享存储。
-3. **密钥管理**：钉钉 `client_secret`、Nacos 密码等通过环境变量传入，不要硬编码进代码或提交到仓库。
-4. **安全边界**：MCP 客户端只拿到本服务签发的不透明 Token；钉钉 `userAccessToken` 和 `client_secret` 只留在服务端内存，不会下发给客户端。授权码一次性使用、强制 PKCE S256、登录事务（`state`）一次性消费防重放。
+```python
+from phnix_nacos_mcp.auth import get_current_user, get_upstream_token
 
-## 配置说明
 
-### NacosConfig 配置项
+@mcp.tool(description="获取当前登录人的信息")
+def whoami() -> dict:
+    user = get_current_user()
+    return {
+        "name": user.display_name,
+        "provider": user.provider,
+        "is_dingtalk": user.provider == "dingtalk",
+    }
+```
 
-| 配置项 | 说明 | 默认值 |
-|---|---|---|
-| server_addr | Nacos 服务器地址 | `127.0.0.1:8848` |
-| namespace | 命名空间 ID | `public` |
-| username / password | Nacos 用户名和密码 | 无 |
-| access_key / secret_key | RAM 访问密钥 | 无 |
-| service_ip | 对外注册 IP | 自动获取 |
-| service_port | 对外注册端口 | 使用 MCP `port` |
-| service_group | 服务分组 | `DEFAULT_GROUP` |
-| service_name | 服务名 | `{name}::{version}` |
-| service_ephemeral | 是否临时实例 | `True` |
-| service_metadata | 实例元数据 | `{}` |
+未登录或 Token 失效时客户端根本进不来工具函数；如果是 `TokenAuthConfig` 模式下调用 `get_current_user()`，会因为 Token 里没有用户对象而抛出 `RuntimeError`。
 
-SDK 自动完成 MCP 定义发布、运行实例注册、变更订阅、实例注销和客户端关闭。一般情况下不需要设置服务注册开关，也不需要手动调用 Nacos API。
+### 2.8 客户端怎么连接你的服务
 
-## 依赖项
+服务端启动后，把下面的地址发给调用方即可（默认端口和路径以你的 `port`、`streamable_http_path` 为准）。
 
-- Python >= 3.10
-- mcp >= 1.25.0, < 2.0.0
-- nacos-mcp-wrapper-python >= 1.1.0
-- nacos-sdk-python >= 3.0.2
-- jsonref >= 1.0.0
-- httpx >= 0.27.0
-- python-dotenv >= 1.0.0
+**1）没开鉴权（或 stdio）**
 
-## 打包发布（维护者）
+客户端 MCP 配置直接填 URL：
 
-1. 确认 `pyproject.toml` 的 `version` 与 `src/phnix_nacos_mcp/__init__.py` 的 `__version__` 一致，且 PyPI 上尚未存在该版本。
-2. 清空旧的构建产物后重新打包，避免 `dist/` 里残留旧版本文件被一起上传：
+```json
+{
+  "mcpServers": {
+    "compute-mcp": {
+      "type": "streamable-http",
+      "url": "http://localhost:18001/mcp"
+    }
+  }
+}
+```
 
-   ```bash
-   rm -rf dist build src/*.egg-info
-   pip install build twine
-   python -m build
-   ```
+**2）开了 `TokenAuthConfig`（Bearer Token）**
 
-3. 检查 `dist/` 下只生成本次版本的 `.whl` 和 `.tar.gz` 后上传：
+```json
+{
+  "mcpServers": {
+    "compute-mcp": {
+      "type": "streamable-http",
+      "url": "http://localhost:18001/mcp",
+      "headers": {
+        "Authorization": "Bearer my-test-token"
+      }
+    }
+  }
+}
+```
 
-   ```bash
-   twine upload dist/*
-   ```
+**3）开了 `OAuthAuthConfig`（钉钉 / 账号密码 / SSO）**
 
-   上传令牌使用环境变量 `TWINE_PASSWORD`（或本地 `.pypirc`），不要把 `pip_token` 等令牌文件提交到仓库。
+在支持 MCP OAuth 的客户端（如 Qoder、新版 MCP Inspector）里**只填 URL 即可**（不要手动填 Token）：
 
-## 许可证
+```json
+{
+  "mcpServers": {
+    "compute-mcp": {
+      "type": "streamable-http",
+      "url": "http://localhost:18001/mcp"
+    }
+  }
+}
+```
 
-MIT License
+首次连接时客户端会弹出授权提示，确认后打开浏览器完成钉钉/账号登录，看到「Phnix MCP 授权成功」页面后自动跳回客户端，之后就能正常看到并调用工具了。
 
-## 贡献
+### 2.9 生产部署注意事项
 
-欢迎提交 Issue 和 Pull Request！
+本地调通后，放到测试/正式环境前建议检查以下几点：
 
-## 更新日志
+1. **对外地址必须用 HTTPS（非本机 IP/域名）**：
+   - `issuer_url` 和 `resource_server_url` 必须是**外部用户/客户端真正能访问到的地址**，前面挂了 Nginx / 网关的话就填 Nginx 对外的 `https://mcp.example.com` 和 `https://mcp.example.com/mcp`，不要填容器内部的 `http://0.0.0.0:18001`。
+   - 安全限制：只要不是 `localhost` / `127.0.0.1` / `::1`，SDK 强制要求 `issuer_url` 和钉钉 `callback_url` 使用 `https://`，否则启动直接报错。
+2. **实例 IP 别注册成虚拟网卡地址**：
+   - 不填 `service_ip` 时，SDK 会自动取机器上第一个非回环网卡 IP。如果服务器/电脑装了 Docker、VMware、WSL，很可能取到 `172.x` 或 `192.168.x` 的内部虚拟网卡 IP，别的机器根本连不上。
+   - 建议生产环境显式写上 `NacosConfig(service_ip="服务器真实内网IP", service_port=对外端口)`。
+3. **限制动态注册的回调域名（推荐）**：
+   - 默认 `dcr_enabled=True` 允许客户端自动注册。生产环境建议限制客户端回调地址前缀，避免被伪造客户端劫持授权码：
 
-### 0.1.0 (2026-04-08)
+     ```python
+     OAuthAuthConfig(
+         providers=[DingTalkAuth()],
+         issuer_url="https://mcp.example.com",
+         resource_server_url="https://mcp.example.com/mcp",
+         allowed_redirect_uri_prefixes=["http://localhost", "http://127.0.0.1"],  # 按你客户端实际的回调地址前缀改
+     )
+     ```
 
-- 初始版本
-- 支持基本的 MCP 服务器注册功能
-- 支持 stdio、SSE、StreamableHTTP 传输协议
+4. **多副本部署注意 Token 存储**：
+   - 默认情况下，签发的 Token 存在**单个进程内存**里：服务重启后所有人要重新登录；如果部署了多个实例（负载均衡），请求打到不同实例会互相不认 Token。
+   - 多副本方案：要么在负载均衡/Nginx 上开启「会话保持（ sticky session ）」，要么在 `OAuthAuthConfig(store=你的存储对象)` 中传入共享存储（如 Redis）实现。自定义存储需实现 `phnix_nacos_mcp.auth.TokenStore` 中定义的异步方法（客户端、登录事务、授权码、会话的增删查），可参考包内默认实现 `InMemoryTokenStore`。
+5. **常用 Token 有效期与权限参数**（都在 `OAuthAuthConfig` 上配置）：
+
+   | 参数 | 默认值 | 说明 |
+   |---|---|---|
+   | `access_token_ttl` | `3600`（1 小时） | 签发给客户端的 Access Token 有效期（秒） |
+   | `refresh_token_ttl` | `2592000`（30 天） | Refresh Token 有效期（秒），过期后客户端需重新登录 |
+   | `scopes` | `["mcp:tools"]` | 服务支持的权限范围 |
+   | `required_scopes` | `None` | 强制要求 Token 必须包含的权限范围，比如设成 `["mcp:tools"]` |
+
+6. **密钥不要写死在代码里**：钉钉 Secret、Nacos 密码统一走环境变量或 `.env`（`.env` 已在 `.gitignore` 中忽略）。
+
+---
+
+## 3. 常见问题排查
+
+下面按你实际看到的报错现象查找：
+
+**1. 启动日志显示注册成功，但 Nacos 里找不到服务**
+- 看左上角**命名空间**：代码写的 `namespace="dev"`，控制台默认在 `public`，切到 `dev` 再看。注意 `namespace` 填的是命名空间 **ID**（自定义命名空间默认是一串 UUID，除非你自己改成了 `dev` 这样的 ID）。
+- 看**分组**：代码默认分组是 `DEFAULT_GROUP`，如果你在 `NacosConfig` 里写了 `service_group="mcp-endpoints"`，就要在「服务列表」的分组筛选里选 `mcp-endpoints`。
+- 看**服务名**：默认实例名带版本号后缀（如 `compute-mcp::1.0.0`），不要只搜 `compute-mcp`。
+- 如果你运行的是 `stdio` 模式，本来就不会注册实例，只在「MCP 管理」里有元数据。
+
+**2. 报错 `MCP server is not compatible`**
+Nacos 上已经存在同 `name + version` 的服务，但这次启动的协议、工具列表、`inputSchema` 或分组跟之前发布的不一致。
+- 解决：改 `PhnixNacosMCP(version="新版本号")`，例如 `1.0.0` 改成 `1.0.1`。不要覆盖线上正在用的旧版本定义。
+
+**3. 报错 `MCP server serviceRef is incomplete`**
+远端已经有这个名字和版本的记录，但记录里缺少实例引用（比如之前用 `stdio` 发布过同一个 `name + version`）。
+- 解决：换一个 `version` 启动。
+
+**4. 报错 `Request Nacos server version is too low, not support mcp registry feature.`**
+你连接的 Nacos 服务端版本太老，不支持 MCP 注册功能。请升级到支持 MCP / AI 管理的 Nacos 3.x。
+
+**5. 注册上去了，但别人通过 Nacos 发现实例后连不上（IP 不通或超时）**
+- 在 Nacos「服务列表」点进实例详情看 IP：是不是 `192.168.x.x` / `172.x.x.x` 这类虚拟网卡 IP？用 `NacosConfig(service_ip="真实IP")` 指定。
+- 端口 `service_port` 对不对？对方机器到该 IP:Port 的防火墙是否放行？
+- 客户端自己也连不上 Nacos、报 gRPC 错误：检查 **9848** 端口是否通（不只是 8848）。
+
+**6. 钉钉登录报错「回调地址不合法」/「redirect_uri 错误」**
+- 钉钉后台填的白名单，和代码实际用的回调地址必须**一模一样**（协议 `http`/`https`、端口、域名、`/oauth/callback/dingtalk` 路径都不能差）。
+- 如果你代码里 `issuer_url` 写的是 `http://localhost:18001`，白名单里填 `127.0.0.1` 或没带端口都不行。
+- 改过自定义 `callback_url` 或 `DINGTALK_CALLBACK_URL` 后，记得钉钉后台白名单也要一起改。
+- 改完钉钉后台后，回到客户端重新点一次连接（不要刷新之前报错的浏览器页面）。
+
+**7. 钉钉提示「兑换 Token 失败」或「获取用户信息失败」**
+- `.env` 里的 `DINGTALK_CLIENT_ID` 和 `DINGTALK_CLIENT_SECRET` 是不是配成了同一个应用？有没有多空格？
+- 应用有没有开通 `Contact.User.Read` 权限？
+- 服务器能不能访问外网 `api.dingtalk.com`（有没有配了代理导致连不上）？
+
+**8. 启动报 `Issuer URL must be HTTPS` 或 `callback_url 非 localhost 地址必须使用 HTTPS`**
+非 `localhost` 地址不允许用 HTTP。本机测试请统一用 `localhost` 而不是局域网 IP；线上测试/生产请配 HTTPS 证书和域名。
+
+**9. 浏览器直接访问 `http://localhost:18001/mcp` 返回 `401 Unauthorized`**
+这是正常的！说明鉴权已生效。浏览器直接打开 URL 不会带 Token，请用支持 OAuth 的 MCP 客户端（如 Qoder、MCP Inspector）连接。想确认鉴权服务本身活着，可以用浏览器打开 `http://localhost:18001/.well-known/oauth-authorization-server`，能看到一段 JSON 配置就是正常的。
+
+**10. 改了 `auth_config` 参数后启动报 `ValueError: auth_config 不能与 auth...`**
+`PhnixNacosMCP` 里传了 `auth_config` 就不要再传 `auth`、`auth_server_provider`、`token_verifier` 这三个参数，保留一种即可。
+
+---
+
+## 4. 许可证与反馈
+
+- 许可证：MIT License
+- 代码仓库与问题反馈：<https://github.com/xiebin1998/python-nacos-mcp>

@@ -84,7 +84,9 @@ class McpOAuthBroker(OAuthAuthorizationServerProvider[McpAuthorizationCode, McpR
         self.auth_code_ttl = auth_code_ttl
         self.login_txn_ttl = login_txn_ttl
         self.dcr_enabled = dcr_enabled
-        self.allowed_redirect_uri_prefixes = list(allowed_redirect_uri_prefixes) if allowed_redirect_uri_prefixes else None
+        self.allowed_redirect_uri_prefixes = (
+            list(allowed_redirect_uri_prefixes) if allowed_redirect_uri_prefixes else None
+        )
         self._static_clients = {
             c.client_id: c for c in (static_clients or []) if c.client_id
         }

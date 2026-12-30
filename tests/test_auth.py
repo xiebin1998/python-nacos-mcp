@@ -8,6 +8,7 @@ from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+from mcp import types
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.testclient import TestClient
@@ -24,6 +25,15 @@ from phnix_nacos_mcp.auth import (
     get_current_user,
     get_upstream_token,
 )
+
+
+class StubTokenVerifier(TokenVerifier):
+    async def verify_token(self, token: str) -> AccessToken | None:
+        return None
+
+
+async def noop_password_auth(u: str, p: str) -> AuthUser | None:
+    return None
 
 
 def make_pkce() -> tuple[str, str]:
@@ -406,13 +416,12 @@ class DingTalkOAuthTests(unittest.TestCase):
             "http://localhost:18001/oauth/cb?foo=bar",
             "http://localhost:18001/oauth/cb#frag",
         ):
-            with self.subTest(callback_url=bad):
-                with self.assertRaises(ValueError):
-                    DingTalkAuth(
-                        client_id="ding-app-key",
-                        client_secret="ding-app-secret",
-                        callback_url=bad,
-                    )
+            with self.subTest(callback_url=bad), self.assertRaises(ValueError):
+                DingTalkAuth(
+                    client_id="ding-app-key",
+                    client_secret="ding-app-secret",
+                    callback_url=bad,
+                )
 
     def test_wrong_pkce_rejected(self):
         mcp = self.make_server()
@@ -465,7 +474,7 @@ class DingTalkOAuthTests(unittest.TestCase):
             self.assertEqual(head.status_code, 401)
             www_auth = head.headers.get("www-authenticate", "")
             match = re.search(r'resource_metadata=(?:"([^"]+)"|([^\s,]+))', www_auth)
-            self.assertIsNotNone(match, www_auth)
+            assert match is not None, www_auth
             prm_url = match.group(1) or match.group(2)
 
             prm = client.get(prm_url)
@@ -477,7 +486,9 @@ class DingTalkOAuthTests(unittest.TestCase):
                 # Mirrors Qoder MCP SDK qJe: candidate issuer must equal metadata.issuer verbatim.
                 path = urlparse(issuer).path
                 if path in ("", "/"):
-                    candidates = [f"{urlparse(issuer).scheme}://{urlparse(issuer).netloc}/.well-known/oauth-authorization-server"]
+                    candidates = [
+                        f"{urlparse(issuer).scheme}://{urlparse(issuer).netloc}/.well-known/oauth-authorization-server"
+                    ]
                 else:
                     trimmed = path.rstrip("/")
                     origin = f"{urlparse(issuer).scheme}://{urlparse(issuer).netloc}"
@@ -735,8 +746,11 @@ class CustomAndTokenAuthTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             PhnixNacosMCP(
                 name="conflict",
-                auth_config=TokenAuthConfig(token_verifier=object(), resource_server_url="http://localhost:1/mcp"),
-                token_verifier=object(),
+                auth_config=TokenAuthConfig(
+                    token_verifier=StubTokenVerifier(),
+                    resource_server_url="http://localhost:1/mcp",
+                ),
+                token_verifier=StubTokenVerifier(),
             )
 
         with self.assertRaises(ValueError):
@@ -751,8 +765,8 @@ class CustomAndTokenAuthTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             OAuthAuthConfig(
                 providers=[
-                    CustomPasswordAuth(lambda u, p: None, name="dup"),
-                    CustomPasswordAuth(lambda u, p: None, name="dup"),
+                    CustomPasswordAuth(noop_password_auth, name="dup"),
+                    CustomPasswordAuth(noop_password_auth, name="dup"),
                 ],
                 issuer_url="http://localhost:18001",
             )
@@ -799,9 +813,10 @@ class TokenStoreTests(unittest.IsolatedAsyncioTestCase):
         await store.save_session(session)
 
         loaded = await store.get_session_by_access_token("at-1")
-        self.assertIsNotNone(loaded)
+        assert loaded is not None
         loaded.scopes.append("mutated-outside")
         again = await store.get_session("s1")
+        assert again is not None
         self.assertEqual(again.scopes, ["mcp:tools"])
 
         session.access_token = "at-2"
@@ -925,14 +940,18 @@ class RealClientEndToEndTests(unittest.IsolatedAsyncioTestCase):
                 callback_handler=callback_handler,
             )
 
-            async with streamablehttp_client(f"{base_url}/mcp", auth=oauth) as (read_stream, write_stream, _):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    tools = await session.list_tools()
-                    self.assertIn("e2e_user", [t.name for t in tools.tools])
-                    result = await session.call_tool("e2e_user", {})
-                    self.assertFalse(result.isError)
-                    self.assertEqual(result.content[0].text, "union-1001")
+            async with (
+                streamablehttp_client(f"{base_url}/mcp", auth=oauth) as (read_stream, write_stream, _),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+                tools = await session.list_tools()
+                self.assertIn("e2e_user", [t.name for t in tools.tools])
+                result = await session.call_tool("e2e_user", {})
+                self.assertFalse(result.isError)
+                content = result.content[0]
+                assert isinstance(content, types.TextContent)
+                self.assertEqual(content.text, "union-1001")
         finally:
             server.should_exit = True
             await asyncio.wait_for(serve_task, timeout=10)

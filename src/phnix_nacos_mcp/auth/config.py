@@ -26,6 +26,7 @@ class BaseAuthConfig(ABC):
 
     def setup(self, mcp: FastMCP) -> None:
         """Register extra HTTP routes after FastMCP initialization."""
+        return
 
     def wrap_app(self, app: Starlette) -> Starlette:
         return app
