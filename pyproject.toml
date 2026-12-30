@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phnix-nacos-mcp"
-version = "1.0.0"
+version = "2026.1.0.0"
 description = "Nacos MCP 服务端SDK"
 readme = "README.md"
 license = "MIT"
@@ -49,6 +49,7 @@ Homepage = "https://github.com/xiebin1998/python-nacos-mcp"
 Documentation = "https://github.com/xiebin1998/python-nacos-mcp#readme"
 Repository = "https://github.com/xiebin1998/python-nacos-mcp.git"
 Issues = "https://github.com/xiebin1998/python-nacos-mcp/issues"
+Changelog = "https://github.com/xiebin1998/python-nacos-mcp/blob/master/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -660,4 +660,5 @@ Nacos 上已经存在同 `name + version` 的服务，但这次启动的协议�
 ## 4. 许可证与反馈
 
 - 许可证：MIT License
+- 各版本迭代内容：[CHANGELOG.md](https://github.com/xiebin1998/python-nacos-mcp/blob/master/CHANGELOG.md)
 - 代码仓库与问题反馈：<https://github.com/xiebin1998/python-nacos-mcp>
