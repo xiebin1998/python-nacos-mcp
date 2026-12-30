@@ -13,7 +13,9 @@ from mcp.server.streamable_http import EventStore
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import Icon
 from nacos_mcp_wrapper.server.nacos_settings import NacosSettings
+from starlette.applications import Starlette
 
+from phnix_nacos_mcp.auth.config import BaseAuthConfig
 from phnix_nacos_mcp.server import PhnixNacosServer
 from phnix_nacos_mcp.settings import NacosConfig
 
@@ -59,7 +61,18 @@ class PhnixNacosMCP(FastMCP):
         ) = None,
         auth: AuthSettings | None = None,
         transport_security: TransportSecuritySettings | None = None,
+        auth_config: BaseAuthConfig | None = None,
     ):
+        if auth_config is not None:
+            if auth is not None or auth_server_provider is not None or token_verifier is not None:
+                raise ValueError(
+                    "auth_config 不能与 auth、auth_server_provider、token_verifier 同时传入"
+                )
+            auth_kwargs = auth_config.build_auth_kwargs()
+            auth = auth_kwargs.get("auth")
+            auth_server_provider = auth_kwargs.get("auth_server_provider")
+            token_verifier = auth_kwargs.get("token_verifier")
+
         super().__init__(
             name=name,
             instructions=instructions,
@@ -106,6 +119,18 @@ class PhnixNacosMCP(FastMCP):
             ),
         )
         self._setup_handlers()
+
+        self._auth_config = auth_config
+        if auth_config is not None:
+            auth_config.setup(self)
+
+    def sse_app(self, mount_path: str | None = None) -> Starlette:
+        app = super().sse_app(mount_path)
+        return self._auth_config.wrap_app(app) if self._auth_config is not None else app
+
+    def streamable_http_app(self) -> Starlette:
+        app = super().streamable_http_app()
+        return self._auth_config.wrap_app(app) if self._auth_config is not None else app
 
     async def shutdown(self) -> None:
         await self._mcp_server.shutdown()

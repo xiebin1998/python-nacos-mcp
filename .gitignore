@@ -147,9 +147,13 @@ cython_debug/
 # OS
 .DS_Store
 Thumbs.db
+.kilocode/
 .kilocode
-LICENSE
-pyproject.toml
 
+# Local secrets, publish tokens and local scratch scripts
 pip_token
-build
+.pypirc
+/app.py
+/compute_mcp.py
+/demo_mcp.py
+logs/
